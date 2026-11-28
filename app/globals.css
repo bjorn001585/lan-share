@@ -1,0 +1,158 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: 'Geist', 'Geist Fallback', system-ui, sans-serif;
+  --font-mono: 'Geist Mono', 'Geist Mono Fallback', ui-monospace, monospace;
+
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --color-sidebar: var(--sidebar);
+  --color-header: var(--header);
+  --color-header-foreground: var(--header-foreground);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root {
+  color-scheme: light;
+  --background: #f4f5f7;
+  --foreground: #14171c;
+  --card: #ffffff;
+  --card-foreground: #14171c;
+  --popover: #ffffff;
+  --popover-foreground: #14171c;
+  --primary: #2b5ce6;
+  --primary-foreground: #ffffff;
+  --secondary: #eceef2;
+  --secondary-foreground: #14171c;
+  --muted: #eceef2;
+  --muted-foreground: #5f6673;
+  --accent: #e8eefd;
+  --accent-foreground: #1d3f9e;
+  --destructive: #d23a32;
+  --destructive-foreground: #ffffff;
+  --success: #17914f;
+  --success-foreground: #ffffff;
+  --warning: #b86b00;
+  --border: #e1e4ea;
+  --input: #d6dae2;
+  --ring: #2b5ce6;
+  --sidebar: #ffffff;
+  --header: #2b5ce6;
+  --header-foreground: #ffffff;
+  --radius: 0.75rem;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #0e1014;
+  --foreground: #e7e9ee;
+  --card: #161920;
+  --card-foreground: #e7e9ee;
+  --popover: #1b1f27;
+  --popover-foreground: #e7e9ee;
+  --primary: #5b88ff;
+  --primary-foreground: #0a1230;
+  --secondary: #222631;
+  --secondary-foreground: #e7e9ee;
+  --muted: #1e222b;
+  --muted-foreground: #9aa1ae;
+  --accent: #1b2542;
+  --accent-foreground: #c7d6ff;
+  --destructive: #f2716a;
+  --destructive-foreground: #2a0c0a;
+  --success: #45c97f;
+  --success-foreground: #06200f;
+  --warning: #f0b34a;
+  --border: #262a34;
+  --input: #2f3440;
+  --ring: #5b88ff;
+  --sidebar: #12141a;
+  --header: #12141a;
+  --header-foreground: #e7e9ee;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body {
+    @apply h-full;
+  }
+  body {
+    @apply bg-background text-foreground font-sans text-sm;
+  }
+}
+
+@layer components {
+  .ui-table {
+    @apply w-full border-collapse text-sm;
+  }
+  .ui-table th {
+    @apply border-b border-border bg-muted/50 px-4 py-2.5 text-left text-xs font-medium text-muted-foreground whitespace-nowrap;
+  }
+  .ui-table td {
+    @apply border-b border-border px-4 py-3 align-middle;
+  }
+  .ui-table tbody tr:last-child td {
+    @apply border-b-0;
+  }
+  .ui-table tbody tr {
+    @apply transition-colors;
+  }
+  .ui-table tbody tr:hover td,
+  .ui-table tbody tr[data-selected='true'] td {
+    @apply bg-muted/50;
+  }
+  .ui-fieldset {
+    @apply overflow-hidden rounded-xl border border-border bg-card shadow-xs;
+  }
+  .ui-legend {
+    @apply border-b border-border px-5 py-4 text-sm font-semibold;
+  }
+  .ui-input {
+    @apply h-9 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground transition-shadow placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/20 disabled:opacity-60;
+  }
+  .ui-btn {
+    @apply inline-flex h-9 cursor-pointer items-center justify-center gap-2 rounded-lg border border-border bg-card px-3.5 text-sm font-medium text-foreground whitespace-nowrap shadow-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/30 disabled:pointer-events-none disabled:opacity-50;
+  }
+  .ui-btn-primary {
+    @apply border-transparent bg-primary text-primary-foreground hover:bg-primary/90;
+  }
+  .ui-btn-danger {
+    @apply border-transparent bg-destructive/10 text-destructive shadow-none hover:bg-destructive hover:text-destructive-foreground;
+  }
+  .ui-btn-success {
+    @apply border-transparent bg-success text-success-foreground hover:bg-success/90;
+  }
+  .ui-btn-ghost {
+    @apply border-transparent bg-transparent shadow-none hover:bg-muted;
+  }
+}

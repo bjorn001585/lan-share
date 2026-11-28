@@ -1,0 +1,35 @@
+[package]
+name = "lanshare"
+version = "0.1.0"
+description = "LAN Share — обмен файлами в локальной сети"
+authors = ["LAN Share"]
+edition = "2021"
+
+[lib]
+name = "lanshare_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
+dirs = "5"
+gethostname = "0.5"
+socket2 = { version = "0.5", features = ["all"] }
+if-addrs = "0.13"
+anyhow = "1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true
