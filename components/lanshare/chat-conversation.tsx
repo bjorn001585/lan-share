@@ -126,7 +126,7 @@ export function ChatConversation({ chat, onBack, onClosed }: { chat: ChatView; o
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={`Чат: ${chat.name}`}>
       <header className="flex items-center gap-3 border-b border-border px-4 py-3">
-        <button type="button" className="ui-btn ui-btn-ghost size-8 px-0 md:hidden" onClick={onBack} aria-label="Назад к списку чатов">
+        <button type="button" className="ui-btn ui-btn-ghost size-8 px-0 lg:hidden" onClick={onBack} aria-label="Назад к списку чатов">
           <ArrowLeft className="size-4" aria-hidden="true" />
         </button>
         <Avatar src={chat.avatar} name={chat.name} size={40} />
@@ -236,7 +236,7 @@ export function ChatConversation({ chat, onBack, onClosed }: { chat: ChatView; o
               sendText()
             }}
             placeholder="Сообщение… (Enter — отправить, Shift+Enter — новая строка)"
-            className="ui-input max-h-40 min-h-9 flex-1 resize-none py-2 leading-relaxed field-sizing-content"
+            className="ui-input max-h-40 min-h-9 min-w-0 flex-1 resize-none py-2 leading-relaxed field-sizing-content"
           />
           <button type="submit" className="ui-btn ui-btn-primary size-9 px-0" disabled={!text.trim() || sending} aria-label="Отправить">
             <SendHorizontal className="size-4" aria-hidden="true" />

@@ -2,6 +2,7 @@
 
 import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, History, MessagesSquare, Moon, Network, Settings as SettingsIcon, Share2, Sun } from 'lucide-react'
 import { useEffect, useEffectEvent, useState } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useSWRConfig } from 'swr'
 import { ChatTab } from './chat-tab'
 import { NotificationsButton, useNotificationToasts } from './notifications-panel'
@@ -60,6 +61,7 @@ export function AppShell() {
   useNotificationToasts()
   const { data: chats } = useChats()
   const unreadChats = (chats ?? []).reduce((s, c) => s + (c.muted ? 0 : c.unread), 0)
+  const prefersReducedMotion = useReducedMotion()
   const desktop = useIsTauri()
   const [tab, setTab] = useState<Tab>('connections')
   const [dragging, setDragging] = useState(false)
@@ -227,22 +229,33 @@ export function AppShell() {
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col gap-5 p-3 md:p-5">
-        <header className="flex flex-wrap items-end justify-between gap-2">
-          <div className="flex flex-col gap-1">
-            <h1 className="text-balance text-2xl font-semibold tracking-tight">{current.label}</h1>
-            <p className="text-muted-foreground">{current.description}</p>
-          </div>
-          <span className="text-xs text-muted-foreground">
-            В сети: {peers?.filter((p) => p.status !== 'offline').length ?? 0} · подключено: {connected.length}
-          </span>
-        </header>
-        <div className="w-full">
-          {tab === 'connections' && <ConnectionsTab />}
-          {tab === 'chat' && <ChatTab />}
-          {tab === 'transfers' && <TransfersTab />}
-          {tab === 'history' && <HistoryTab />}
-          {tab === 'settings' && <SettingsTab />}
-        </div>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={tab}
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 10, scale: 0.995 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: -5, scale: 0.995 }}
+            transition={{ duration: prefersReducedMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="flex flex-col gap-5"
+          >
+            <header className="flex flex-wrap items-end justify-between gap-2">
+              <div className="flex flex-col gap-1">
+                <h1 className="text-balance text-2xl font-semibold tracking-tight">{current.label}</h1>
+                <p className="text-muted-foreground">{current.description}</p>
+              </div>
+              <span className="text-xs text-muted-foreground">
+                В сети: {peers?.filter((p) => p.status !== 'offline').length ?? 0} · подключено: {connected.length}
+              </span>
+            </header>
+            <div className="w-full">
+              {tab === 'connections' && <ConnectionsTab />}
+              {tab === 'chat' && <ChatTab />}
+              {tab === 'transfers' && <TransfersTab />}
+              {tab === 'history' && <HistoryTab />}
+              {tab === 'settings' && <SettingsTab />}
+            </div>
+          </motion.div>
+        </AnimatePresence>
       </main>
 
       {dragging && (

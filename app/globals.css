@@ -156,3 +156,28 @@
     @apply border-transparent bg-transparent shadow-none hover:bg-muted;
   }
 }
+
+@media (max-width: 639px) {
+  .ui-table-stack,
+  .ui-table-stack tbody,
+  .ui-table-stack tr {
+    display: block;
+    width: 100%;
+  }
+
+  .ui-table-stack th,
+  .ui-table-stack td {
+    display: block;
+    width: 100%;
+    white-space: normal;
+  }
+
+  .ui-table-stack th {
+    border-bottom: 0;
+    padding-bottom: 0.25rem;
+  }
+
+  .ui-table-stack td {
+    padding-top: 0.25rem;
+  }
+}

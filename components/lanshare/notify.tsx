@@ -34,7 +34,7 @@ export function NotifyProvider({ children }: { children: React.ReactNode }) {
   return (
     <NotifyContext.Provider value={notify}>
       {children}
-      <div aria-live="polite" className="pointer-events-none fixed right-3 bottom-10 z-50 flex w-80 flex-col gap-2">
+      <div aria-live="polite" className="pointer-events-none fixed right-3 bottom-10 z-50 flex w-[calc(100vw-1.5rem)] flex-col gap-2 sm:w-80">
         {notices.map((n) => {
           const Icon = n.kind === 'success' ? CheckCircle2 : n.kind === 'error' ? CircleAlert : Info
           return (

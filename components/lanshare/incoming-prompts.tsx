@@ -76,7 +76,7 @@ export function IncomingPrompts() {
           <p className="text-pretty leading-relaxed text-muted-foreground">
             Устройство хочет установить постоянное подключение. После разрешения вы сможете обмениваться файлами.
           </p>
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
               className="ui-btn ui-btn-danger"

@@ -12,7 +12,7 @@ import { Avatar, OsLabel, Section } from './primitives'
 function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <tr>
-      <th scope="row" className="w-40 align-top font-medium">
+      <th scope="row" className="w-28 align-top font-medium max-lg:whitespace-normal sm:w-32 lg:w-40">
         {label}
         {hint && <span className="block text-xs font-normal text-muted-foreground">{hint}</span>}
       </th>
@@ -85,10 +85,10 @@ function ProfileForm({ initial }: { initial: Profile }) {
           </button>
         }
       >
-        <table className="ui-table">
+        <table className="ui-table ui-table-stack">
           <tbody>
             <Row label="Аватар" hint="Квадрат 128×128, хранится в SQLite">
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <Avatar src={p.avatar} name={p.nickname || '?'} size={64} />
                 <label className="ui-btn cursor-pointer">
                   <ImageUp className="size-3.5" aria-hidden="true" />
@@ -170,9 +170,9 @@ function SettingsForm({ initial }: { initial: Settings }) {
   }
 
   const check = (k: keyof Settings, label: string) => (
-    <label className="flex items-center gap-2">
-      <input type="checkbox" className="size-4 accent-primary" checked={Boolean(s[k])} onChange={(e) => set(k, e.target.checked as never)} />
-      {label}
+    <label className="flex min-w-0 items-center gap-2 max-lg:items-start">
+      <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary lg:mt-0" checked={Boolean(s[k])} onChange={(e) => set(k, e.target.checked as never)} />
+      <span className="min-w-0 break-words">{label}</span>
     </label>
   )
 
@@ -187,7 +187,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
           </button>
         }
       >
-        <table className="ui-table">
+        <table className="ui-table ui-table-stack">
           <tbody>
             <Row label="Папка загрузок" hint="По умолчанию — системная папка «Загрузки»">
               <div className="flex flex-wrap gap-1.5">
@@ -298,7 +298,7 @@ export function SettingsTab() {
       {profile ? <ProfileForm key={profile.device_id} initial={profile} /> : <Section title="Профиль">Загрузка…</Section>}
       {info && (
         <Section title="Информация о системе">
-          <table className="ui-table">
+          <table className="ui-table ui-table-stack">
             <tbody>
               <Row label="Имя хоста">{info.hostname}</Row>
               <Row label="IP-адреса">

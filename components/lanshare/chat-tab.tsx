@@ -97,8 +97,8 @@ export function ChatTab() {
   }
 
   return (
-    <div className="flex h-[calc(100dvh-9.5rem)] min-h-[480px] overflow-hidden rounded-xl border border-border bg-card shadow-xs">
-      <aside className={cn('flex w-full flex-col border-border md:w-80 md:shrink-0 md:border-r', selected && 'hidden md:flex')}>
+    <div className="flex h-[calc(100dvh-14rem)] min-h-[360px] overflow-hidden rounded-xl border border-border bg-card shadow-xs sm:h-[calc(100dvh-9.5rem)] sm:min-h-[480px]">
+      <aside className={cn('flex w-full flex-col border-border lg:w-80 lg:shrink-0 lg:border-r', selected && 'hidden lg:flex')}>
         <div className="flex flex-col gap-2 border-b border-border p-3">
           <div className="flex gap-2">
             <label className="relative flex-1">
@@ -145,7 +145,7 @@ export function ChatTab() {
       {selected ? (
         <ChatConversation key={selected.id} chat={selected} onBack={() => setSelectedId(null)} onClosed={() => setSelectedId(null)} />
       ) : (
-        <div className="hidden flex-1 items-center justify-center md:flex">
+        <div className="hidden flex-1 items-center justify-center lg:flex">
           <EmptyState icon={MessagesSquare} title="Выберите чат">
             Сообщения не хранятся на сервере: каждое устройство держит свою копию, а при подключении копии синхронизируются между участниками.
           </EmptyState>

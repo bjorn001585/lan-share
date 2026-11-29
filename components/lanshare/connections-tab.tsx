@@ -80,7 +80,7 @@ export function ConnectionsTab() {
           </EmptyState>
         </div>
       ) : (
-        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <ul className="grid gap-3 lg:grid-cols-2 xl:grid-cols-3">
           {list.map((p) => (
             <PeerCard
               key={p.device_id}
@@ -140,14 +140,14 @@ function PeerCard({
         <PeerStatusBadge status={p.status} />
       </div>
 
-      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg bg-muted/60 p-3 text-xs">
-        <div className="flex flex-col gap-0.5">
+      <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-3 gap-y-2 rounded-lg bg-muted/60 p-3 text-xs">
+        <div className="flex min-w-0 flex-col gap-0.5">
           <dt className="text-muted-foreground">IP-адрес</dt>
-          <dd className="font-mono">
+          <dd className="break-all font-mono">
             {p.ip}:{p.port}
           </dd>
         </div>
-        <div className="flex flex-col gap-0.5">
+        <div className="flex min-w-0 flex-col gap-0.5">
           <dt className="text-muted-foreground">ОС</dt>
           <dd>
             <OsLabel os={p.os} />
