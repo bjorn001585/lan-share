@@ -104,7 +104,7 @@ export function NotificationsButton({ onNavigate }: { onNavigate: (t: NavTarget)
               </button>
             </div>
           </div>
-          <div className="flex gap-1 overflow-x-auto border-b border-border px-3 py-2">
+          <div className="flex flex-wrap gap-1.5 border-b border-border px-3 py-2.5">
             {(['all', ...Object.keys(CATEGORY)] as const).map((c) => (
               <button
                 key={c}
@@ -138,8 +138,8 @@ export function NotificationsButton({ onNavigate }: { onNavigate: (t: NavTarget)
                       <c.icon className="size-4" aria-hidden="true" />
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="flex items-center gap-2">
-                        <span className="truncate font-medium">{n.title}</span>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="min-w-0 flex-1 truncate font-medium">{n.title}</span>
                         <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{formatRelative(n.created_at)}</span>
                       </span>
                       <span className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{n.body}</span>
