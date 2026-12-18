@@ -36,8 +36,8 @@ function receiptSummary(m: MessageView) {
 const INCOMING_STATE: Record<string, string> = {
   none: 'Доступен для загрузки',
   offered: 'Хочет поделиться файлом',
-  requested: 'Запрос отправлен автору…',
-  accepted: 'Загрузка…',
+  requested: 'Поиск доступных копий…',
+  accepted: 'Загрузка зашифрованных блоков…',
   rejected: 'Вы отказались',
   downloaded: 'Сохранён на этом устройстве',
   failed: 'Ошибка загрузки',
@@ -105,7 +105,7 @@ function FileCard({
       {m.file_state === 'requested' && (
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-          Ожидаем автора
+          Ищем доступные блоки
         </span>
       )}
       {m.file_state === 'downloaded' && m.local_path && (

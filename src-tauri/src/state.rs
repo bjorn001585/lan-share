@@ -5,7 +5,11 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
-use tauri::{AppHandle, Emitter};
+#[cfg(not(test))]
+use tauri::AppHandle;
+use tauri::Emitter;
+#[cfg(test)]
+type AppHandle = tauri::AppHandle<tauri::test::MockRuntime>;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::db;
@@ -20,20 +24,18 @@ pub struct PeerEntry {
     pub port: u16,
     pub last_seen: Instant,
     pub last_seen_ts: i64,
-    pub avatar_hash: u64,
-    pub avatar_fetched_hash: u64,
-    pub avatar_fetching: bool,
 }
 
 pub struct ControlConn {
     pub conn_id: u64,
-    pub tx: mpsc::UnboundedSender<Msg>,
+    pub tx: mpsc::Sender<Msg>,
     pub ip: String,
     pub port: u16,
     pub profile: Profile,
 }
 
 pub struct PendingConnRequest {
+    pub code: String,
     pub profile: Profile,
     pub ip: String,
     pub port: u16,
@@ -44,25 +46,12 @@ pub struct PendingConnRequest {
 pub struct Transfer {
     pub view: Mutex<TransferView>,
     pub cancel: AtomicBool,
-    pub source_path: Option<PathBuf>,
+    pub manifest: crate::vault::Manifest,
     /// (chat_id, msg_id) when the file was shared inside a chat.
     pub chat: Option<(String, String)>,
 }
 
 impl Transfer {
-    pub fn new(view: TransferView, source_path: Option<PathBuf>) -> Arc<Self> {
-        Self::with_chat(view, source_path, None)
-    }
-
-    pub fn with_chat(view: TransferView, source_path: Option<PathBuf>, chat: Option<(String, String)>) -> Arc<Self> {
-        Arc::new(Self {
-            view: Mutex::new(view),
-            cancel: AtomicBool::new(false),
-            source_path,
-            chat,
-        })
-    }
-
     pub fn snapshot(&self) -> TransferView {
         self.view.lock().unwrap().clone()
     }
@@ -78,6 +67,8 @@ pub fn is_terminal(status: &str) -> bool {
 
 pub struct AppState {
     pub app: AppHandle,
+    pub vault: crate::vault::Vault,
+    pub identity: crate::security::Identity,
     pub db: Mutex<rusqlite::Connection>,
     pub db_path: PathBuf,
     pub device_id: String,
@@ -101,8 +92,18 @@ pub struct AppState {
 }
 
 impl AppState {
+    #[cfg(not(test))]
     pub fn new(app: AppHandle, db_path: PathBuf) -> Result<Self> {
-        let conn = db::open(&db_path)?;
+        let (identity, conn) = crate::security::unlock(&db_path)?;
+        Self::from_parts(app, db_path, identity, conn)
+    }
+    pub(crate) fn from_parts(
+        app: AppHandle,
+        db_path: PathBuf,
+        identity: crate::security::Identity,
+        conn: rusqlite::Connection,
+    ) -> Result<Self> {
+        db::init(&conn)?;
         let profile = db::load_or_create_profile(&conn)?;
         let settings = db::load_settings(&conn)?;
         db::save_settings(&conn, &settings)?;
@@ -113,6 +114,8 @@ impl AppState {
             active_chat: Mutex::new(None),
             notified_devices: Mutex::new(HashSet::new()),
             app,
+            identity,
+            vault: crate::vault::Vault::new(db_path.parent().unwrap(), &conn)?,
             device_id: profile.device_id.clone(),
             db: Mutex::new(conn),
             db_path,
@@ -203,6 +206,9 @@ impl AppState {
             .ok()
             .and_then(|l| l.into_iter().find(|t| t.profile.device_id == device_id))
             .map(|t| t.profile);
+        if trusted.is_some() && self.is_trusted(device_id) {
+            return trusted;
+        }
         match (discovered, trusted) {
             (Some(mut d), t) => {
                 if d.avatar.is_none() {
@@ -226,13 +232,14 @@ impl AppState {
                 .map(|c| c.tx.clone())
                 .ok_or_else(|| anyhow!("Устройство не подключено"))?
         };
-        tx.send(msg).map_err(|_| anyhow!("Соединение закрыто"))
+        tx.try_send(msg)
+            .map_err(|_| anyhow!("Очередь заполнена или соединение закрыто"))
     }
 
     pub fn broadcast_to_connected(&self, msg: Msg) {
         let txs: Vec<_> = self.conns.lock().unwrap().values().map(|c| c.tx.clone()).collect();
         for tx in txs {
-            let _ = tx.send(msg.clone());
+            let _ = tx.try_send(msg.clone());
         }
     }
 
@@ -242,7 +249,7 @@ impl AppState {
 
     pub fn reserve_path(&self, dir: &Path, name: &str, overwrite: bool) -> PathBuf {
         let mut reserved = self.reserved_paths.lock().unwrap();
-        let path = if overwrite {
+        let path = if overwrite && !reserved.contains(&dir.join(name)) {
             dir.join(name)
         } else {
             crate::util::unique_path(dir, name, |p| reserved.contains(p))
@@ -267,6 +274,7 @@ impl AppState {
         let mut list: Vec<_> = reqs
             .iter()
             .map(|(id, r)| ConnectionRequestView {
+                code: r.code.clone(),
                 device_id: id.clone(),
                 nickname: r.profile.nickname.clone(),
                 device_name: r.profile.device_name.clone(),
@@ -305,7 +313,7 @@ impl AppState {
                     port: t.last_port,
                     status: "offline".into(),
                     last_seen: t.last_connected,
-                    trusted: true,
+                    trusted: self.is_trusted(&t.profile.device_id),
                 },
             );
         }
@@ -328,15 +336,10 @@ impl AppState {
                     last_seen: 0,
                     trusted: false,
                 });
-                entry.nickname = p.profile.nickname.clone();
-                entry.device_name = p.profile.device_name.clone();
-                entry.os = p.profile.os.clone();
-                entry.status_message = p.profile.status_message.clone();
-                entry.app_version = p.profile.app_version.clone();
-                if p.avatar_hash == 0 {
-                    entry.avatar = None;
-                } else if p.profile.avatar.is_some() {
-                    entry.avatar = p.profile.avatar.clone();
+                if !entry.trusted {
+                    entry.nickname = p.profile.nickname.clone();
+                    entry.os = p.profile.os.clone();
+                    entry.app_version = p.profile.app_version.clone();
                 }
                 entry.ip = p.ip.clone();
                 entry.port = p.port;
@@ -359,7 +362,9 @@ impl AppState {
         {
             let reqs = self.conn_requests.lock().unwrap();
             for (id, r) in reqs.iter() {
-                let e = map.entry(id.clone()).or_insert_with(|| profile_to_view(&r.profile, &r.ip, r.port));
+                let e = map
+                    .entry(id.clone())
+                    .or_insert_with(|| profile_to_view(&r.profile, &r.ip, r.port));
                 e.status = "pending".into();
             }
         }
@@ -367,7 +372,9 @@ impl AppState {
         {
             let conns = self.conns.lock().unwrap();
             for (id, c) in conns.iter() {
-                let e = map.entry(id.clone()).or_insert_with(|| profile_to_view(&c.profile, &c.ip, c.port));
+                let e = map
+                    .entry(id.clone())
+                    .or_insert_with(|| profile_to_view(&c.profile, &c.ip, c.port));
                 e.nickname = c.profile.nickname.clone();
                 e.device_name = c.profile.device_name.clone();
                 e.os = c.profile.os.clone();

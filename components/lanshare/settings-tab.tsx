@@ -213,7 +213,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
             <Row label="Приём файлов">
               <div className="flex flex-col gap-1.5">
                 {check('auto_accept_files', 'Автоматически принимать файлы от всех подключённых')}
-                {check('auto_accept_trusted', 'Автоматически принимать файлы от доверенных устройств')}
+                {check('auto_accept_trusted', 'Принимать подключения от устройств с проверенным ключом')}
                 {check('overwrite_existing', 'Перезаписывать файлы с одинаковым именем (иначе — «имя (1).ext»)')}
               </div>
             </Row>

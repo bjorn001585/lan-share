@@ -20,13 +20,25 @@ tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
 uuid = { version = "1", features = ["v4"] }
 dirs = "5"
 gethostname = "0.5"
 socket2 = { version = "0.5", features = ["all"] }
 if-addrs = "0.13"
 anyhow = "1"
+fs2 = "0.4"
+snow = "0.9.6"
+chacha20poly1305 = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+hex = "0.4"
+openssl = { version = "0.10", features = ["vendored"] }
+zeroize = "1"
+keyring = { version = "3.6", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-openssl", "vendored"] }
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 
 [profile.release]
 codegen-units = 1

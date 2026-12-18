@@ -13,7 +13,7 @@ use crate::models::Profile;
 use crate::network;
 use crate::protocol::{Announce, APP_ID, PROTOCOL_VERSION};
 use crate::state::{AppState, PeerEntry, ONLINE_TIMEOUT};
-use crate::util::{avatar_hash, broadcast_targets, normalize_ip, now_ms};
+use crate::util::{broadcast_targets, normalize_ip, now_ms};
 
 fn bind(port: u16) -> std::io::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
@@ -38,11 +38,8 @@ fn make_announce(state: &AppState, kind: &str) -> Option<Vec<u8>> {
         kind: kind.into(),
         device_id: p.device_id,
         nickname: p.nickname,
-        device_name: p.device_name,
         os: p.os,
-        status_message: p.status_message,
         port,
-        avatar_hash: avatar_hash(&p.avatar),
         app_version: p.app_version,
     };
     serde_json::to_vec(&a).ok()
@@ -89,7 +86,16 @@ pub async fn start(state: Arc<AppState>) {
         let Ok(announce) = serde_json::from_slice::<Announce>(&buf[..n]) else {
             continue;
         };
-        if announce.app != APP_ID || announce.device_id == state.device_id {
+        if announce.v != PROTOCOL_VERSION
+            || announce.nickname.len() > 256
+            || announce.os.len() > 64
+            || announce.app_version.len() > 64
+            || announce.port == 0
+            || !matches!(announce.kind.as_str(), "announce" | "bye")
+            || uuid::Uuid::parse_str(&announce.device_id).is_err()
+            || announce.app != APP_ID
+            || announce.device_id == state.device_id
+        {
             continue;
         }
         handle_announce(&state, &socket, announce, addr).await;
@@ -106,7 +112,6 @@ async fn handle_announce(state: &Arc<AppState>, socket: &UdpSocket, a: Announce,
     }
 
     let mut should_reply = false;
-    let mut fetch_avatar = false;
     {
         let mut peers = state.peers.lock().unwrap();
         let entry = peers.entry(a.device_id.clone()).or_insert_with(|| {
@@ -120,41 +125,28 @@ async fn handle_announce(state: &Arc<AppState>, socket: &UdpSocket, a: Announce,
                 port: a.port,
                 last_seen: Instant::now(),
                 last_seen_ts: now_ms(),
-                avatar_hash: 0,
-                avatar_fetched_hash: 0,
-                avatar_fetching: false,
             }
         });
         if entry.last_seen.elapsed() > ONLINE_TIMEOUT {
             should_reply = true;
         }
         entry.profile.nickname = a.nickname.clone();
-        entry.profile.device_name = a.device_name.clone();
         entry.profile.os = a.os.clone();
-        entry.profile.status_message = a.status_message.clone();
         entry.profile.app_version = a.app_version.clone();
         entry.ip = ip.clone();
         entry.port = a.port;
         entry.last_seen = Instant::now();
         entry.last_seen_ts = now_ms();
-        entry.avatar_hash = a.avatar_hash;
-        if a.avatar_hash == 0 {
-            entry.profile.avatar = None;
-            entry.avatar_fetched_hash = 0;
-        } else if entry.avatar_fetched_hash != a.avatar_hash && !entry.avatar_fetching {
-            entry.avatar_fetching = true;
-            fetch_avatar = true;
-        }
     }
 
     if should_reply && state.notified_devices.lock().unwrap().insert(a.device_id.clone()) {
-        let name = if a.nickname.is_empty() { a.device_name.clone() } else { a.nickname.clone() };
+        let name = a.nickname.clone();
         crate::notify::push(
             state,
             "devices",
             "device_found",
             "Найдено новое устройство",
-            format!("{name} · {} · {ip}", a.device_name),
+            format!("{name} · {ip}"),
             Some(a.device_id.clone()),
             None,
         );
@@ -167,31 +159,6 @@ async fn handle_announce(state: &Arc<AppState>, socket: &UdpSocket, a: Announce,
                 let _ = socket.send_to(&pkt, addr).await;
             }
         }
-    }
-
-    if fetch_avatar {
-        let st = state.clone();
-        let device_id = a.device_id.clone();
-        let hash = a.avatar_hash;
-        let port = a.port;
-        tauri::async_runtime::spawn(async move {
-            let result = network::request_info(&ip, port).await;
-            {
-                let mut peers = st.peers.lock().unwrap();
-                if let Some(e) = peers.get_mut(&device_id) {
-                    e.avatar_fetching = false;
-                    if let Ok(profile) = &result {
-                        e.profile.avatar = profile.avatar.clone();
-                        e.avatar_fetched_hash = hash;
-                    }
-                }
-            }
-            if let Ok(profile) = result {
-                let db = st.db.lock().unwrap();
-                let _ = crate::db::update_trusted_avatar(&db, &device_id, &profile.avatar);
-            }
-            st.mark_peers_dirty();
-        });
     }
 }
 

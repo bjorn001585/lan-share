@@ -72,6 +72,7 @@ function ActiveTransfer({ t }: { t: TransferView }) {
         </button>
       </div>
       <div className="flex flex-col gap-1.5">
+        <div className="text-xs text-muted-foreground">Зашифрованные блоки · {t.direction === 'incoming' ? 'Проверка при получении' : 'Прогресс у получателя'}</div>
         <ProgressBar value={pct} />
         <div className="flex justify-between font-mono text-xs text-muted-foreground tabular-nums">
           <span>

@@ -66,8 +66,12 @@ pub fn push(
             .app
             .notification()
             .builder()
-            .title(&n.title)
-            .body(&n.body)
+            .title(if category == "messages" { "LAN Share" } else { &n.title })
+            .body(if category == "messages" {
+                "Новое событие в чате"
+            } else {
+                &n.body
+            })
             .show()
         {
             eprintln!("[lanshare] system notification failed: {e}");

@@ -8,12 +8,12 @@ use crate::models::{
     ChatDetail, ChatView, ConnectionRequestView, HistoryPage, LocalInfo, MessageView, NotificationList, PeerView,
     Profile, Settings, TransferView,
 };
-use crate::{chat, chat_db, db};
 use crate::network;
 use crate::protocol::Msg;
 use crate::state::AppState;
 use crate::transfer;
 use crate::util::{hostname, local_ipv4s, os_name, APP_VERSION};
+use crate::{chat, chat_db, db};
 
 type Shared<'a> = State<'a, Arc<AppState>>;
 type CmdResult<T> = Result<T, String>;
@@ -83,6 +83,8 @@ pub fn update_settings(state: Shared<'_>, settings: Settings) -> CmdResult<Setti
     if s.tcp_port == s.discovery_port {
         return Err("TCP и UDP порты должны отличаться".into());
     }
+    s.copies = s.copies.clamp(1, 5);
+    s.replica_gib = s.replica_gib.clamp(1, 1024);
     s.broadcast_interval = s.broadcast_interval.clamp(1, 60);
     if !matches!(s.theme.as_str(), "light" | "dark" | "system") {
         s.theme = "light".into();
@@ -128,13 +130,17 @@ pub fn get_connection_requests(state: Shared<'_>) -> Vec<ConnectionRequestView> 
 }
 
 #[tauri::command]
-pub fn respond_connection(state: Shared<'_>, device_id: String, accept: bool) -> CmdResult<()> {
-    network::respond_connection(&state, &device_id, accept).map_err(err)
+pub fn respond_connection(state: Shared<'_>, device_id: String, code: String, accept: bool) -> CmdResult<()> {
+    network::respond_connection(&state, &device_id, &code, accept).map_err(err)
 }
 
 #[tauri::command]
-pub fn send_files(state: Shared<'_>, device_id: String, paths: Vec<String>) -> CmdResult<Vec<String>> {
-    transfer::send_files(state.inner(), &device_id, paths).map_err(err)
+pub async fn send_files(state: Shared<'_>, device_id: String, paths: Vec<String>) -> CmdResult<Vec<String>> {
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || transfer::send_files(&s, &device_id, paths))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -269,21 +275,23 @@ pub fn send_chat_image(state: Shared<'_>, chat_id: String, data_url: String, cap
 }
 
 #[tauri::command]
-pub fn send_chat_files(state: Shared<'_>, chat_id: String, paths: Vec<String>) -> CmdResult<()> {
-    chat::send_files(&state, &chat_id, paths).map_err(err)
+pub async fn send_chat_files(state: Shared<'_>, chat_id: String, paths: Vec<String>) -> CmdResult<()> {
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || chat::send_files(&s, &chat_id, paths))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 /// Accept or decline a file shared in a chat. Accepting a file whose offer is no longer
 /// pending asks the author (or any member holding it) to send it again.
 #[tauri::command]
 pub fn respond_chat_file(state: Shared<'_>, chat_id: String, msg_id: String, accept: bool) -> CmdResult<()> {
-    match transfer::pending_for_chat_msg(&state, &msg_id) {
-        Some(transfer_id) => transfer::respond_offer(&state, &transfer_id, accept).map_err(err),
-        None if accept => chat::request_file(&state, &chat_id, &msg_id).map_err(err),
-        None => {
-            chat::on_offer_decision(&state, &chat_id, &msg_id, false);
-            Ok(())
-        }
+    if accept {
+        chat::request_file(&state, &chat_id, &msg_id).map_err(err)
+    } else {
+        chat::on_offer_decision(&state, &chat_id, &msg_id, false);
+        Ok(())
     }
 }
 
@@ -333,4 +341,143 @@ pub fn test_notification(state: Shared<'_>) -> CmdResult<()> {
 pub fn clear_notifications(state: Shared<'_>) -> CmdResult<()> {
     chat_db::clear_notifications(&state.db.lock().unwrap()).map_err(err)?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn vault_report(state: Shared<'_>) -> CmdResult<crate::vault::Report> {
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || crate::vault::report(&s))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn vault_export(state: Shared<'_>, id: String) -> CmdResult<String> {
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        let (name, json): (String, String) =
+            s.db.lock()
+                .unwrap()
+                .query_row("SELECT name,manifest FROM vault_files WHERE id=?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+        Ok(crate::vault::export(&s, &name, &serde_json::from_str(&json)?)?
+            .display()
+            .to_string())
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+#[tauri::command]
+pub async fn clear_replicas(state: Shared<'_>) -> CmdResult<()> {
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let _guard = s.vault.writes.lock().unwrap();
+        let db = s.db.lock().unwrap();
+        db.execute("DELETE FROM mailbox WHERE origin=0", [])?;
+        let hashes = db
+            .prepare("SELECT hash FROM vault_blocks WHERE foreign_copy=1")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for part in hashes.chunks(4096) {
+            s.broadcast_to_connected(Msg::Lost { hashes: part.to_vec() });
+        }
+        for h in hashes {
+            if crate::vault::valid_hash(&h) {
+                let path = s.vault.root.join(&h);
+                if path.try_exists()? {
+                    std::fs::remove_file(path)?;
+                }
+                db.execute("DELETE FROM vault_blocks WHERE hash=?1", [h])?;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn vault_add(state: Shared<'_>, paths: Vec<String>) -> CmdResult<()> {
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        for p in paths {
+            crate::vault::import(&s, std::path::Path::new(&p))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+#[tauri::command]
+pub async fn vault_backup(state: Shared<'_>) -> CmdResult<(String, String)> {
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || crate::recovery::backup(&s))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn vault_recover(state: Shared<'_>, path: String, code: String) -> CmdResult<usize> {
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || crate::recovery::import(&s, &path, &code))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+#[tauri::command]
+pub fn vault_resume(state: Shared<'_>, id: String) -> CmdResult<()> {
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM paused_files WHERE id=?1", [id])
+        .map_err(err)?;
+    Ok(())
+}
+#[tauri::command]
+pub async fn vault_remove(state: Shared<'_>, id: String) -> CmdResult<()> {
+    let s = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let _lock = s.vault.writes.lock().unwrap();
+        let db = s.db.lock().unwrap();
+        let busy: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM vault_files f JOIN downloads d ON f.manifest=d.manifest WHERE f.id=?1)",
+            [&id],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(!busy, "Сначала отмените загрузку");
+        let tx = db.unchecked_transaction()?;
+        let hashes = tx
+            .prepare(
+                "SELECT hash FROM vault_refs WHERE id=?1 AND hash NOT IN (SELECT hash FROM vault_refs WHERE id!=?1)",
+            )?
+            .query_map([&id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        tx.execute("DELETE FROM vault_files WHERE id=?1", [&id])?;
+        tx.execute("DELETE FROM paused_files WHERE id=?1", [&id])?;
+        tx.execute("DELETE FROM vault_refs WHERE id=?1", [&id])?;
+        for hash in &hashes {
+            if crate::vault::valid_hash(hash) {
+                let path = s.vault.root.join(hash);
+                if path.try_exists()? {
+                    std::fs::remove_file(path)?;
+                }
+                tx.execute("DELETE FROM vault_blocks WHERE hash=?1", [hash])?;
+            }
+        }
+        tx.commit()?;
+        drop(db);
+        for part in hashes.chunks(4096) {
+            s.broadcast_to_connected(Msg::Lost { hashes: part.to_vec() })
+        }
+        Ok(())
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }

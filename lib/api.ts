@@ -12,6 +12,7 @@ import type {
   Profile,
   Settings,
   TransferView,
+  VaultReport,
 } from './types'
 
 export const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -39,6 +40,14 @@ export function errorMessage(e: unknown): string {
 }
 
 export const api = {
+  vaultResume: (id: string) => call<void>('vault_resume', { id }),
+  vaultRemove: (id: string) => call<void>('vault_remove', { id }),
+  vaultAdd: (paths: string[]) => call<void>('vault_add', { paths }),
+  vaultBackup: () => call<[string, string]>('vault_backup'),
+  vaultRecover: (path: string, code: string) => call<number>('vault_recover', { path, code }),
+  vaultReport: () => call<VaultReport>('vault_report'),
+  vaultExport: (id: string) => call<string>('vault_export', { id }),
+  clearReplicas: () => call<void>('clear_replicas'),
   getLocalInfo: () => call<LocalInfo>('get_local_info'),
   getProfile: () => call<Profile>('get_profile'),
   updateProfile: (profile: Profile) => call<Profile>('update_profile', { profile }),
@@ -50,7 +59,7 @@ export const api = {
   disconnectPeer: (deviceId: string) => call<void>('disconnect_peer', { deviceId }),
   forgetPeer: (deviceId: string) => call<void>('forget_peer', { deviceId }),
   getConnectionRequests: () => call<ConnectionRequestView[]>('get_connection_requests'),
-  respondConnection: (deviceId: string, accept: boolean) => call<void>('respond_connection', { deviceId, accept }),
+  respondConnection: (deviceId: string, accept: boolean, code = '') => call<void>('respond_connection', { deviceId, accept, code }),
   sendFiles: (deviceId: string, paths: string[]) => call<string[]>('send_files', { deviceId, paths }),
   respondOffer: (transferId: string, accept: boolean) => call<void>('respond_offer', { transferId, accept }),
   cancelTransfer: (transferId: string) => call<void>('cancel_transfer', { transferId }),

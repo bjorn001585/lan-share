@@ -1,9 +1,5 @@
 import type { Metadata, Viewport } from 'next'
-import { Geist, Geist_Mono } from 'next/font/google'
 import './globals.css'
-
-const _geist = Geist({ subsets: ['latin', 'cyrillic'] })
-const _geistMono = Geist_Mono({ subsets: ['latin', 'cyrillic'] })
 
 export const metadata: Metadata = {
   title: 'LAN Share — обмен файлами в локальной сети',

@@ -54,7 +54,7 @@ export function IncomingPrompts() {
 
   if (request) {
     return (
-      <Modal title="Запрос на подключение" icon={<Link2 className="size-4" aria-hidden="true" />}>
+      <Modal title="Сопряжение устройств" icon={<Link2 className="size-4" aria-hidden="true" />}>
         <div className="flex flex-col gap-4 p-4">
           <div className="flex items-center gap-3">
             <Avatar src={request.avatar} name={request.nickname} size={56} />
@@ -73,15 +73,17 @@ export function IncomingPrompts() {
               </dd>
             </dl>
           </div>
-          <p className="text-pretty leading-relaxed text-muted-foreground">
-            Устройство хочет установить постоянное подключение. После разрешения вы сможете обмениваться файлами.
-          </p>
+          {request.code && <div className="rounded-xl border border-primary/20 bg-primary/5 p-4 text-center">
+            <p className="text-xs font-medium text-muted-foreground">Код на обоих устройствах</p>
+            <p className="my-2 font-mono text-3xl font-semibold tracking-wider tabular-nums">{request.code.match(/.{1,4}/g)?.join(' ')}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">Сверьте все 12 цифр на обоих экранах. Если коды различаются, отклоните запрос.</p>
+          </div>}
           <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
               className="ui-btn ui-btn-danger"
               disabled={busy}
-              onClick={() => run(() => api.respondConnection(request.device_id, false), 'Запрос отклонён')}
+              onClick={() => run(() => api.respondConnection(request.device_id, false, request.code), 'Запрос отклонён')}
             >
               <X className="size-3.5" aria-hidden="true" />
               Отклонить
@@ -90,10 +92,10 @@ export function IncomingPrompts() {
               type="button"
               className="ui-btn ui-btn-success"
               disabled={busy}
-              onClick={() => run(() => api.respondConnection(request.device_id, true), `Подключено: ${request.nickname}`)}
+              onClick={() => run(() => api.respondConnection(request.device_id, true, request.code), 'Подтверждение отправлено')}
             >
               <Check className="size-3.5" aria-hidden="true" />
-              Разрешить подключение
+              {request.code ? 'Коды совпадают' : 'Подключить'}
             </button>
           </div>
         </div>

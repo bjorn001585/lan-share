@@ -39,6 +39,7 @@ let profile: Profile = {
 
 let settings: Settings = {
   download_dir: 'C:\\Users\\Алексей\\Downloads',
+  host_replicas: false, copies: 3, replica_gib: 5,
   auto_accept_files: false,
   auto_accept_trusted: true,
   auto_reconnect: true,

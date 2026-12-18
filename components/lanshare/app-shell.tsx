@@ -1,6 +1,7 @@
 'use client'
 
-import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, History, MessagesSquare, Moon, Network, Settings as SettingsIcon, Share2, Sun } from 'lucide-react'
+import { VaultProgress, VaultTab } from './vault-tab'
+import { HardDrive, ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, History, MessagesSquare, Moon, Network, Settings as SettingsIcon, Share2, Sun } from 'lucide-react'
 import { useEffect, useEffectEvent, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useSWRConfig } from 'swr'
@@ -30,12 +31,13 @@ import { Avatar } from './primitives'
 import { SettingsTab } from './settings-tab'
 import { TransfersTab } from './transfers-tab'
 
-type Tab = 'connections' | 'chat' | 'transfers' | 'history' | 'settings'
+type Tab = 'vault' | 'connections' | 'chat' | 'transfers' | 'history' | 'settings'
 
 const TABS: { id: Tab; label: string; description: string; icon: typeof Network }[] = [
   { id: 'connections', label: 'Подключения', description: 'Устройства в локальной сети и их статус', icon: Network },
   { id: 'chat', label: 'Чаты', description: 'Личные чаты и группы — без сервера, синхронизация между устройствами', icon: MessagesSquare },
   { id: 'transfers', label: 'Передачи', description: 'Текущие отправки и получения файлов', icon: ArrowLeftRight },
+  { id: 'vault', label: 'Хранилище', description: 'Зашифрованные файлы и доступность копий в локальной сети', icon: HardDrive },
   { id: 'history', label: 'История', description: 'Все полученные и отправленные файлы', icon: History },
   { id: 'settings', label: 'Настройки', description: 'Профиль устройства и параметры приложения', icon: SettingsIcon },
 ]
@@ -145,7 +147,7 @@ export function AppShell() {
           </span>
           <div className="flex min-w-0 flex-col leading-tight">
             <span className="font-semibold">LAN Share</span>
-            <span className="truncate text-xs whitespace-nowrap text-muted-foreground">{desktop ? 'Локальная сеть' : 'Демо в браузере'}</span>
+            <span className="truncate text-xs whitespace-nowrap text-muted-foreground">{desktop ? 'Защищённая сеть' : 'Демо в браузере'}</span>
           </div>
           <div className="ml-auto">
             <NotificationsButton onNavigate={setTab} />
@@ -252,6 +254,7 @@ export function AppShell() {
               {tab === 'chat' && <ChatTab />}
               {tab === 'transfers' && <TransfersTab />}
               {tab === 'history' && <HistoryTab />}
+              {tab === 'vault' && <VaultTab />}
               {tab === 'settings' && <SettingsTab />}
             </div>
           </motion.div>
@@ -263,6 +266,7 @@ export function AppShell() {
           Отпустите файлы, чтобы отправить
         </div>
       )}
+      <VaultProgress />
       <IncomingPrompts />
     </div>
   )

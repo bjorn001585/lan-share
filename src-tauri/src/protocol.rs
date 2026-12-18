@@ -1,7 +1,4 @@
-//! Framing: every control message is `u32 big-endian length` + JSON body.
-//! File data connections send one `FileStream` frame, receive `StreamReady`,
-//! then raw bytes follow; the receiver answers with a single `1` byte on success.
-
+//! Length-prefixed JSON inside a Noise channel.
 use std::collections::HashMap;
 
 use anyhow::{bail, Result};
@@ -11,38 +8,64 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use crate::models::{Profile, WireChatMeta, WireMessage, WireReceipt};
 
 pub const APP_ID: &str = "lanshare";
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Msg {
-    InfoRequest,
-    InfoResponse {
-        profile: Profile,
-    },
-    ConnectRequest {
+    Hello {
         profile: Profile,
         port: u16,
+        known: bool,
     },
-    ConnectResponse {
+    Confirm {
         accepted: bool,
-        profile: Option<Profile>,
-        reason: Option<String>,
     },
     Ping,
     Pong,
     ProfileUpdate {
         profile: Profile,
     },
+    Mail {
+        recipient: String,
+        body: String,
+        expires: i64,
+    },
+    MailAck {
+        token: String,
+    },
+    DirectReady {
+        chat_id: String,
+    },
     FileOffer {
         transfer_id: String,
         file_name: String,
-        size: u64,
-        #[serde(default)]
-        chat_id: Option<String>,
-        #[serde(default)]
-        chat_msg_id: Option<String>,
+        manifest: crate::vault::Manifest,
+    },
+    FileProgress {
+        transfer_id: String,
+        done: u64,
+        complete: bool,
+    },
+    Capacity {
+        available: bool,
+    },
+    Lost {
+        hashes: Vec<String>,
+    },
+    Have {
+        hashes: Vec<String>,
+    },
+    Need {
+        hash: String,
+    },
+    Replicate {
+        hash: String,
+    },
+    Block {
+        hash: String,
+        data: String,
     },
     ChatMeta {
         meta: WireChatMeta,
@@ -55,13 +78,13 @@ pub enum Msg {
         chat_id: String,
         heads: HashMap<String, i64>,
     },
+    SyncNext {
+        chat_id: String,
+        heads: HashMap<String, i64>,
+    },
     ChatReceipts {
         chat_id: String,
         receipts: Vec<WireReceipt>,
-    },
-    ChatFileRequest {
-        chat_id: String,
-        msg_id: String,
     },
     FileOfferResponse {
         transfer_id: String,
@@ -69,14 +92,6 @@ pub enum Msg {
     },
     TransferCancel {
         transfer_id: String,
-    },
-    FileStream {
-        transfer_id: String,
-        device_id: String,
-    },
-    StreamReady {
-        ok: bool,
-        reason: Option<String>,
     },
     Disconnect,
 }
@@ -90,16 +105,16 @@ pub struct Announce {
     pub kind: String,
     pub device_id: String,
     pub nickname: String,
-    pub device_name: String,
     pub os: String,
-    pub status_message: String,
     pub port: u16,
-    pub avatar_hash: u64,
     pub app_version: String,
 }
 
 pub async fn write_msg<W: AsyncWrite + Unpin>(w: &mut W, msg: &Msg) -> Result<()> {
     let data = serde_json::to_vec(msg)?;
+    if data.len() > MAX_FRAME {
+        bail!("Слишком большой пакет")
+    }
     w.write_u32(data.len() as u32).await?;
     w.write_all(&data).await?;
     w.flush().await?;

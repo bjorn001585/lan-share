@@ -47,7 +47,10 @@ fn inline_media_kind(data_url: &str) -> Option<&'static str> {
 }
 
 fn inline_media_label(data_url: &str) -> &'static str {
-    let mime = data_url.strip_prefix("data:").and_then(|s| s.split([';', ',']).next()).unwrap_or("");
+    let mime = data_url
+        .strip_prefix("data:")
+        .and_then(|s| s.split([';', ',']).next())
+        .unwrap_or("");
     match mime {
         "image/gif" => "GIF",
         m if m.starts_with("video/") => "Видео",
@@ -83,6 +86,79 @@ pub fn dm_peer(me: &str, chat_id: &str) -> Option<String> {
     }
 }
 
+fn member_key(state: &AppState, db: &rusqlite::Connection, chat: &str, author: &str) -> Option<String> {
+    if author == state.device_id {
+        return Some(state.identity.public.clone());
+    }
+    let pinned = crate::security::pin(db, author).ok().flatten().map(|p| p.1);
+    if chat.starts_with("dm:") {
+        return pinned;
+    }
+    let meta = cdb::get_meta(db, chat).ok().flatten()?;
+    if role_of(&meta, author).is_none() {
+        return None;
+    }
+    match (pinned, meta.keys.get(author)) {
+        (Some(key), Some(expected)) if key != *expected => None,
+        (Some(key), _) => Some(key),
+        (_, other) => other.cloned(),
+    }
+}
+fn sign_meta(state: &AppState, meta: &mut WireChatMeta) -> Result<()> {
+    meta.keys
+        .retain(|id, _| meta.members.iter().any(|m| &m.device_id == id));
+    let db = state.db.lock().unwrap();
+    for m in &meta.members {
+        if m.device_id == state.device_id {
+            meta.keys.insert(m.device_id.clone(), state.identity.public.clone());
+        } else if let Some((_, key)) = crate::security::pin(&db, &m.device_id)? {
+            anyhow::ensure!(
+                meta.keys.get(&m.device_id).is_none_or(|old| old == &key),
+                "Ключ участника изменился. Сначала удалите его из группы."
+            );
+            meta.keys.insert(m.device_id.clone(), key);
+        }
+    }
+    anyhow::ensure!(
+        meta.members.len() <= MAX_MEMBERS && serde_json::to_vec(meta)?.len() < 7 * 1024 * 1024,
+        "Слишком большая группа. Уменьшите число участников или аватары."
+    );
+    meta.signature.clear();
+    meta.signature = state.identity.sign(&canonical(meta)?)?;
+    Ok(())
+}
+fn canonical(meta: &WireChatMeta) -> Result<Vec<u8>> {
+    let mut value = meta.clone();
+    value.signature.clear();
+    value.members.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+    Ok(serde_json::to_vec(&value)?)
+}
+fn verify_meta(state: &AppState, from: &str, meta: &WireChatMeta, old: Option<&WireChatMeta>) -> Result<()> {
+    let db = state.db.lock().unwrap();
+    let key = if let Some(previous) = old {
+        for (id, key) in &previous.keys {
+            if role_of(meta, id).is_some() {
+                anyhow::ensure!(meta.keys.get(id) == Some(key), "Ключ участника изменился");
+            }
+        }
+        member_key(state, &db, &meta.id, &meta.updated_by)
+    } else {
+        anyhow::ensure!(
+            from == meta.updated_by && matches!(role_of(meta, from), Some("owner" | "admin")),
+            "Нет подписи пригласившего"
+        );
+        crate::security::pin(&db, from)?.map(|p| p.1)
+    }
+    .ok_or_else(|| anyhow!("Нет проверенного ключа"))?;
+    for (id, k) in &meta.keys {
+        if id == &state.device_id {
+            anyhow::ensure!(*k == state.identity.public, "Ключ не совпадает");
+        } else if let Some((_, p)) = crate::security::pin(&db, id)? {
+            anyhow::ensure!(*k == p, "Ключ не совпадает");
+        }
+    }
+    crate::security::verify(&key, &canonical(meta)?, &meta.signature)
+}
 fn role_of<'a>(meta: &'a WireChatMeta, id: &str) -> Option<&'a str> {
     meta.members.iter().find(|m| m.device_id == id).map(|m| m.role.as_str())
 }
@@ -122,7 +198,7 @@ fn chunk_messages(messages: Vec<WireMessage>) -> Vec<Vec<WireMessage>> {
     let mut cur = Vec::new();
     let mut bytes = 0usize;
     for m in messages {
-        let size = m.body.len() + m.image.as_ref().map_or(0, |s| s.len()) + 512;
+        let size = serde_json::to_vec(&m).map_or(BATCH_BYTES, |data| data.len());
         if !cur.is_empty() && bytes + size > BATCH_BYTES {
             out.push(std::mem::take(&mut cur));
             bytes = 0;
@@ -197,7 +273,12 @@ fn truncate(s: &str, n: usize) -> String {
 }
 
 fn sanitize_message(m: &mut WireMessage) -> bool {
-    if m.id.is_empty() || m.author_id.is_empty() || m.seq < 1 {
+    if uuid::Uuid::parse_str(&m.id).is_err()
+        || uuid::Uuid::parse_str(&m.author_id).is_err()
+        || !(1..i64::MAX / 2).contains(&m.seq)
+        || !(1..i64::MAX / 2).contains(&m.lamport)
+        || m.kind != "file" && m.manifest.is_some()
+    {
         return false;
     }
     if !matches!(m.kind.as_str(), "text" | "image" | "media" | "file" | "system") {
@@ -231,7 +312,11 @@ fn sanitize_message(m: &mut WireMessage) -> bool {
 }
 
 fn sanitize_meta(meta: &mut WireChatMeta) -> bool {
-    if meta.id.is_empty() || meta.id.starts_with("dm:") || meta.kind != "group" {
+    if uuid::Uuid::parse_str(&meta.id).is_err()
+        || !(1..i64::MAX / 2).contains(&meta.version)
+        || meta.keys.len() > MAX_MEMBERS
+        || meta.kind != "group"
+    {
         return false;
     }
     if meta.members.is_empty() || meta.members.len() > MAX_MEMBERS {
@@ -310,8 +395,8 @@ pub fn validate_update(old: &WireChatMeta, new: &WireChatMeta) -> bool {
 
 fn ensure_can_post(state: &AppState, chat_id: &str) -> Result<()> {
     if let Some(peer) = dm_peer(&state.device_id, chat_id) {
-        if !state.is_connected(&peer) {
-            bail!("Чат доступен только с подключённым устройством");
+        if !state.is_trusted(&peer) {
+            bail!("Сначала сверьте код устройства");
         }
         return Ok(());
     }
@@ -329,22 +414,25 @@ fn post(
     kind: &str,
     body: String,
     image: Option<String>,
-    file: Option<(String, u64)>,
+    file: Option<(String, crate::vault::Manifest)>,
     local_path: Option<String>,
     file_state: &str,
 ) -> Result<WireMessage> {
     let me = state.profile();
+    let offline = dm_peer(&me.device_id, chat_id).filter(|id| !state.is_connected(id));
     let msg = {
         let db = state.db.lock().unwrap();
         if dm_peer(&me.device_id, chat_id).is_some() {
             cdb::ensure_direct(&db, chat_id, &me.device_id, now_ms())?;
         }
         let seq = cdb::next_seq(&db, chat_id, &me.device_id)?;
-        let (file_name, file_size) = match file {
-            Some((n, s)) => (Some(n), Some(s)),
-            None => (None, None),
+        let (file_name, file_size, manifest) = match file {
+            Some((n, m)) => (Some(n), Some(m.size), Some(m)),
+            None => (None, None, None),
         };
-        let msg = WireMessage {
+        let mut msg = WireMessage {
+            signature: String::new(),
+            manifest,
             id: uuid::Uuid::new_v4().to_string(),
             chat_id: chat_id.into(),
             author_id: me.device_id.clone(),
@@ -359,8 +447,17 @@ fn post(
             file_size,
             created_at: now_ms(),
         };
-        cdb::insert_message(&db, &msg, msg.created_at, local_path.as_deref(), file_state)?;
-        cdb::mark_read(&db, chat_id, msg.created_at)?;
+        msg.signature = state.identity.sign(&serde_json::to_vec(&msg)?)?;
+        let tx = db.unchecked_transaction()?;
+        anyhow::ensure!(
+            cdb::insert_message(&tx, &msg, msg.created_at, local_path.as_deref(), file_state)?,
+            "Повтор сообщения"
+        );
+        if let Some(peer) = offline {
+            crate::mailbox::queue(&tx, &peer, &msg)?;
+        }
+        cdb::mark_read(&tx, chat_id, msg.created_at)?;
+        tx.commit()?;
         msg
     };
     let ids = member_ids(state, chat_id);
@@ -399,89 +496,56 @@ pub fn send_image(state: &Arc<AppState>, chat_id: &str, data_url: String, captio
     Ok(())
 }
 
-/// Posts a file card into the chat and immediately offers the file to every connected member.
-/// Members that are offline can request it later from the author or anyone who downloaded it.
 pub fn send_files(state: &Arc<AppState>, chat_id: &str, paths: Vec<String>) -> Result<()> {
     ensure_can_post(state, chat_id)?;
-    for raw in paths {
-        let path = PathBuf::from(&raw);
-        let meta = std::fs::metadata(&path).map_err(|e| anyhow!("{raw}: {e}"))?;
-        if !meta.is_file() {
-            bail!("{raw}: можно отправлять только файлы");
-        }
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "file".into());
-        let msg = post(
+    for path in paths {
+        let (name, m) = crate::vault::import(state, &PathBuf::from(&path))?;
+        ensure_can_post(state, chat_id)?;
+        post(
             state,
             chat_id,
             "file",
             String::new(),
             None,
-            Some((name, meta.len())),
-            Some(raw.clone()),
+            Some((name, m)),
+            None,
             "sent",
         )?;
-        for peer in member_ids(state, chat_id) {
-            if peer == state.device_id || !state.is_connected(&peer) {
-                continue;
-            }
-            let _ = transfer::send_files_ctx(
-                state,
-                &peer,
-                vec![raw.clone()],
-                Some((chat_id.to_string(), msg.id.clone())),
-            );
-        }
     }
     Ok(())
 }
-
 pub fn request_file(state: &Arc<AppState>, chat_id: &str, msg_id: &str) -> Result<()> {
-    let (stored, receipts) = {
-        let db = state.db.lock().unwrap();
-        let stored = cdb::get_message(&db, msg_id)?.ok_or_else(|| anyhow!("Сообщение не найдено"))?;
-        let receipts = cdb::receipts_for_chat(&db, chat_id)?;
-        (stored, receipts)
-    };
-    if stored.wire.chat_id != chat_id || stored.wire.kind != "file" {
-        bail!("Это не файл");
-    }
-    if stored.wire.author_id == state.device_id {
-        bail!("Это ваш собственный файл");
-    }
-    let mut candidates = vec![stored.wire.author_id.clone()];
-    candidates.extend(
-        receipts
-            .iter()
-            .filter(|r| r.msg_id == msg_id && r.status == "downloaded" && r.device_id != state.device_id)
-            .map(|r| r.device_id.clone()),
-    );
-    let target = candidates
-        .into_iter()
-        .find(|id| state.is_connected(id))
-        .ok_or_else(|| anyhow!("Сейчас нет подключённых участников, у которых есть этот файл"))?;
-    state.send_to(
-        &target,
-        Msg::ChatFileRequest {
-            chat_id: chat_id.into(),
-            msg_id: msg_id.into(),
-        },
-    )?;
-    cdb::set_file_state(&state.db.lock().unwrap(), msg_id, "requested", None)?;
-    touch(state, chat_id);
-    Ok(())
+    let stored = cdb::get_message(&state.db.lock().unwrap(), msg_id)?.ok_or_else(|| anyhow!("Сообщение не найдено"))?;
+    let w = stored.wire;
+    anyhow::ensure!(w.chat_id == chat_id && w.kind == "file", "Это не файл");
+    let m = w
+        .manifest
+        .ok_or_else(|| anyhow!("Старое вложение. Попросите автора отправить файл заново."))?;
+    transfer::receive_chat(
+        state,
+        &w.author_id,
+        w.file_name.unwrap_or_default(),
+        m,
+        (chat_id.into(), msg_id.into()),
+    )
 }
 
 fn set_my_receipt(state: &AppState, chat_id: &str, msg_id: &str, status: &str) {
-    let r = WireReceipt {
+    let mut r = WireReceipt {
+        signature: String::new(),
         msg_id: msg_id.into(),
         chat_id: chat_id.into(),
         device_id: state.device_id.clone(),
         status: status.into(),
         ts: now_ms(),
     };
+    let Ok(sig) = serde_json::to_vec(&r)
+        .map_err(anyhow::Error::from)
+        .and_then(|b| state.identity.sign(&b))
+    else {
+        return;
+    };
+    r.signature = sig;
     let _ = cdb::upsert_receipt(&state.db.lock().unwrap(), &r);
     let ids = member_ids(state, chat_id);
     send_to_members(
@@ -497,17 +561,6 @@ fn set_my_receipt(state: &AppState, chat_id: &str, msg_id: &str, status: &str) {
 }
 
 // ---------- hooks from the transfer engine ----------
-
-pub fn on_incoming_offer(state: &AppState, chat_id: &str, msg_id: &str) {
-    let db = state.db.lock().unwrap();
-    if let Ok(Some(m)) = cdb::get_message(&db, msg_id) {
-        if m.wire.chat_id == chat_id && m.file_state != "downloaded" {
-            let _ = cdb::set_file_state(&db, msg_id, "offered", None);
-        }
-    }
-    drop(db);
-    touch(state, chat_id);
-}
 
 pub fn on_offer_decision(state: &AppState, chat_id: &str, msg_id: &str, accepted: bool) {
     let status = if accepted { "accepted" } else { "rejected" };
@@ -560,11 +613,31 @@ pub fn on_messages(state: &Arc<AppState>, from: &str, chat_id: String, messages:
             if m.chat_id != chat_id || !sanitize_message(&mut m) {
                 continue;
             }
-            if !allowed.contains(&m.author_id) && !cdb::author_has_messages(&db, &chat_id, &m.author_id) {
+            if !allowed.contains(&m.author_id) {
+                continue;
+            }
+            let Some(key) = member_key(state, &db, &chat_id, &m.author_id) else {
+                continue;
+            };
+            let sig = std::mem::take(&mut m.signature);
+            if crate::security::verify(&key, &serde_json::to_vec(&m).unwrap_or_default(), &sig).is_err() {
+                continue;
+            }
+            m.signature = sig;
+            if m.kind == "file"
+                && !m
+                    .manifest
+                    .as_ref()
+                    .is_some_and(|v| v.valid() && Some(v.size) == m.file_size)
+            {
                 continue;
             }
             state.observe_lamport(m.lamport);
-            let file_state = if m.kind == "file" && m.author_id == me { "sent" } else { "none" };
+            let file_state = if m.kind == "file" && m.author_id == me {
+                "sent"
+            } else {
+                "none"
+            };
             if let Ok(true) = cdb::insert_message(&db, &m, now_ms(), None, file_state) {
                 inserted.push(m);
             }
@@ -574,6 +647,11 @@ pub fn on_messages(state: &Arc<AppState>, from: &str, chat_id: String, messages:
         return;
     }
     touch(state, &chat_id);
+    if state.settings().auto_accept_files {
+        for m in inserted.iter().filter(|m| m.kind == "file" && m.author_id != me) {
+            let _ = request_file(state, &chat_id, &m.id);
+        }
+    }
     if !is_dm {
         push_messages(state, &forward_to, &[from], &chat_id, inserted.clone());
     }
@@ -619,7 +697,11 @@ fn notify_new_messages(state: &AppState, chat_id: &str, msgs: &[WireMessage]) {
     } else {
         format!("{} новых сообщений · {prefix}{}", fresh.len(), preview_text(last))
     };
-    let kind = if last.kind == "file" { "chat_file" } else { "chat_message" };
+    let kind = if last.kind == "file" {
+        "chat_file"
+    } else {
+        "chat_message"
+    };
     notify::push(
         state,
         "messages",
@@ -637,6 +719,9 @@ pub fn on_meta(state: &Arc<AppState>, from: &str, mut meta: WireChatMeta) {
     }
     let me = state.device_id.clone();
     let old = cdb::get_meta(&state.db.lock().unwrap(), &meta.id).ok().flatten();
+    if verify_meta(state, from, &meta, old.as_ref()).is_err() {
+        return;
+    }
     match old {
         None => {
             if role_of(&meta, &me).is_none() || role_of(&meta, from).is_none() {
@@ -719,7 +804,7 @@ pub fn on_meta(state: &Arc<AppState>, from: &str, mut meta: WireChatMeta) {
     }
 }
 
-fn request_sync(state: &AppState, peer: &str, chat_id: &str) {
+pub fn request_sync(state: &AppState, peer: &str, chat_id: &str) {
     let heads = cdb::heads(&state.db.lock().unwrap(), chat_id).unwrap_or_default();
     let _ = state.send_to(
         peer,
@@ -730,7 +815,7 @@ fn request_sync(state: &AppState, peer: &str, chat_id: &str) {
     );
 }
 
-fn peer_may_read(state: &AppState, peer: &str, chat_id: &str) -> bool {
+pub(crate) fn peer_may_read(state: &AppState, peer: &str, chat_id: &str) -> bool {
     if let Some(p) = dm_peer(&state.device_id, chat_id) {
         return p == peer;
     }
@@ -740,28 +825,26 @@ fn peer_may_read(state: &AppState, peer: &str, chat_id: &str) -> bool {
     }
 }
 
-/// A peer may push a chat file only for a file message we already hold in a chat we share.
-pub fn offer_is_valid(state: &AppState, peer: &str, chat_id: &str, msg_id: &str) -> bool {
-    if !peer_may_read(state, peer, chat_id) {
-        return false;
-    }
-    matches!(
-        cdb::get_message(&state.db.lock().unwrap(), msg_id),
-        Ok(Some(m)) if m.wire.chat_id == chat_id && m.wire.kind == "file"
-    )
-}
-
 pub fn on_sync_request(state: &Arc<AppState>, from: &str, chat_id: String, heads: HashMap<String, i64>) {
     if !peer_may_read(state, from, &chat_id) {
         return;
     }
-    let (msgs, receipts) = {
+    if heads.len() > MAX_MEMBERS * 4 {
+        return;
+    }
+    let ((msgs, more), receipts) = {
         let db = state.db.lock().unwrap();
         (
             cdb::messages_after(&db, &chat_id, &heads).unwrap_or_default(),
             cdb::receipts_for_chat(&db, &chat_id).unwrap_or_default(),
         )
     };
+    let mut next = heads;
+    if more {
+        for m in &msgs {
+            next.insert(m.author_id.clone(), m.seq);
+        }
+    }
     for chunk in chunk_messages(msgs) {
         let _ = state.send_to(
             from,
@@ -771,8 +854,18 @@ pub fn on_sync_request(state: &Arc<AppState>, from: &str, chat_id: String, heads
             },
         );
     }
-    if !receipts.is_empty() {
-        let _ = state.send_to(from, Msg::ChatReceipts { chat_id, receipts });
+    if more {
+        let _ = state.send_to(from, Msg::SyncNext { chat_id, heads: next });
+    } else {
+        for page in receipts.chunks(512) {
+            let _ = state.send_to(
+                from,
+                Msg::ChatReceipts {
+                    chat_id: chat_id.clone(),
+                    receipts: page.to_vec(),
+                },
+            );
+        }
     }
 }
 
@@ -783,7 +876,15 @@ pub fn on_receipts(state: &Arc<AppState>, from: &str, chat_id: String, receipts:
     let mut changed = Vec::new();
     {
         let db = state.db.lock().unwrap();
-        for r in receipts {
+        for mut r in receipts {
+            let Some(key) = member_key(state, &db, &chat_id, &r.device_id) else {
+                continue;
+            };
+            let sig = std::mem::take(&mut r.signature);
+            if crate::security::verify(&key, &serde_json::to_vec(&r).unwrap_or_default(), &sig).is_err() {
+                continue;
+            }
+            r.signature = sig;
             if r.chat_id != chat_id || !matches!(r.status.as_str(), "accepted" | "rejected" | "downloaded" | "failed") {
                 continue;
             }
@@ -811,26 +912,13 @@ pub fn on_receipts(state: &Arc<AppState>, from: &str, chat_id: String, receipts:
     }
 }
 
-pub fn on_file_request(state: &Arc<AppState>, from: &str, chat_id: String, msg_id: String) {
-    if !peer_may_read(state, from, &chat_id) {
-        return;
-    }
-    let stored = cdb::get_message(&state.db.lock().unwrap(), &msg_id).ok().flatten();
-    let Some(stored) = stored else {
-        return;
-    };
-    let Some(path) = stored.local_path.filter(|p| std::path::Path::new(p).is_file()) else {
-        return;
-    };
-    if stored.wire.chat_id != chat_id {
-        return;
-    }
-    let _ = transfer::send_files_ctx(state, from, vec![path], Some((chat_id, msg_id)));
-}
-
 /// Called whenever a control link comes up: share group metadata and pull missing history.
 pub fn on_peer_connected(state: &Arc<AppState>, peer: &str) {
     let me = state.device_id.clone();
+    let removals = cdb::removals_for(&state.db.lock().unwrap(), peer).unwrap_or_default();
+    for meta in removals {
+        let _ = state.send_to(peer, Msg::ChatMeta { meta });
+    }
     let (metas, dm_exists) = {
         let db = state.db.lock().unwrap();
         let ids = cdb::groups_with_member(&db, peer).unwrap_or_default();
@@ -848,6 +936,8 @@ pub fn on_peer_connected(state: &Arc<AppState>, peer: &str) {
         request_sync(state, peer, &id);
     }
     if dm_exists {
+        let id = dm_id(&me, peer);
+        let _ = state.send_to(peer, Msg::DirectReady { chat_id: id });
         request_sync(state, peer, &dm_id(&me, peer));
     }
     state.chats_dirty.store(true, Ordering::SeqCst);
@@ -880,6 +970,7 @@ fn modify(
     if !validate_update(&old, &new) {
         bail!("Недостаточно прав для этого действия");
     }
+    sign_meta(state, &mut new)?;
     cdb::save_meta(&state.db.lock().unwrap(), &new, &state.device_id)?;
     let mut union: Vec<String> = old.members.iter().map(|m| m.device_id.clone()).collect();
     for m in &new.members {
@@ -933,7 +1024,9 @@ pub fn create_group(
         members.push(member_from_profile(&p, "member", &me.device_id));
     }
     let now = now_ms();
-    let meta = WireChatMeta {
+    let mut meta = WireChatMeta {
+        keys: Default::default(),
+        signature: String::new(),
         id: uuid::Uuid::new_v4().to_string(),
         kind: "group".into(),
         name: name.clone(),
@@ -945,6 +1038,7 @@ pub fn create_group(
         updated_at: now,
         members,
     };
+    sign_meta(state, &mut meta)?;
     cdb::save_meta(&state.db.lock().unwrap(), &meta, &me.device_id)?;
     let ids: Vec<String> = meta.members.iter().map(|m| m.device_id.clone()).collect();
     let id = meta.id.clone();
@@ -969,7 +1063,11 @@ pub fn update_group(state: &Arc<AppState>, chat_id: &str, name: String, avatar: 
     })?;
     if old_name != name {
         let me = state.profile();
-        system(state, chat_id, format!("{} переименовал(а) группу в «{name}»", me.nickname));
+        system(
+            state,
+            chat_id,
+            format!("{} переименовал(а) группу в «{name}»", me.nickname),
+        );
     }
     Ok(())
 }
@@ -982,7 +1080,9 @@ pub fn add_members(state: &Arc<AppState>, chat_id: &str, ids: Vec<String>) -> Re
             if m.members.iter().any(|x| &x.device_id == id) {
                 continue;
             }
-            let p = state.known_profile(id).ok_or_else(|| anyhow!("Неизвестное устройство"))?;
+            let p = state
+                .known_profile(id)
+                .ok_or_else(|| anyhow!("Неизвестное устройство"))?;
             added.push(p.nickname.clone());
             m.members.push(member_from_profile(&p, "member", &me.device_id));
         }
@@ -992,7 +1092,11 @@ pub fn add_members(state: &Arc<AppState>, chat_id: &str, ids: Vec<String>) -> Re
         Ok(())
     })?;
     if !added.is_empty() {
-        system(state, chat_id, format!("{} добавил(а): {}", me.nickname, added.join(", ")));
+        system(
+            state,
+            chat_id,
+            format!("{} добавил(а): {}", me.nickname, added.join(", ")),
+        );
     }
     Ok(())
 }
@@ -1043,7 +1147,11 @@ pub fn set_role(state: &Arc<AppState>, chat_id: &str, device_id: &str, role: &st
     system(
         state,
         chat_id,
-        format!("{} назначил(а) {target}: {}", me.nickname, role_label(role).to_lowercase()),
+        format!(
+            "{} назначил(а) {target}: {}",
+            me.nickname,
+            role_label(role).to_lowercase()
+        ),
     );
     Ok(())
 }
@@ -1126,7 +1234,7 @@ fn build_view(
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "Неизвестное устройство".into()),
             avatar: profile.and_then(|p| p.avatar),
-            can_post: status == "connected",
+            can_post: state.is_trusted(&peer),
             peer_id: Some(peer),
             peer_status: status,
             member_count: 2,
@@ -1200,7 +1308,10 @@ fn member_view(state: &AppState, m: &WireMember) -> MemberView {
     let live = live.filter(|p| !p.nickname.is_empty());
     MemberView {
         device_id: m.device_id.clone(),
-        nickname: live.as_ref().map(|p| p.nickname.clone()).unwrap_or_else(|| m.nickname.clone()),
+        nickname: live
+            .as_ref()
+            .map(|p| p.nickname.clone())
+            .unwrap_or_else(|| m.nickname.clone()),
         device_name: live
             .as_ref()
             .map(|p| p.device_name.clone())
@@ -1212,8 +1323,16 @@ fn member_view(state: &AppState, m: &WireMember) -> MemberView {
             .unwrap_or_else(|| m.os.clone()),
         avatar: live.and_then(|p| p.avatar).or_else(|| m.avatar.clone()),
         role: m.role.clone(),
-        status: if is_me { "self".into() } else { state.peer_status(&m.device_id) },
-        ip: if is_me { String::new() } else { state.peer_ip(&m.device_id) },
+        status: if is_me {
+            "self".into()
+        } else {
+            state.peer_status(&m.device_id)
+        },
+        ip: if is_me {
+            String::new()
+        } else {
+            state.peer_ip(&m.device_id)
+        },
         is_me,
     }
 }
@@ -1283,10 +1402,7 @@ pub fn messages(state: &AppState, chat_id: &str, before: Option<i64>, limit: i64
                 return entry;
             }
         }
-        people
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| (fallback.to_string(), None))
+        people.get(id).cloned().unwrap_or_else(|| (fallback.to_string(), None))
     };
 
     let mut by_msg: HashMap<String, Vec<WireReceipt>> = HashMap::new();

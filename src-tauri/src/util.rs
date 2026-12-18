@@ -54,23 +54,6 @@ pub fn default_download_dir() -> String {
         .to_string()
 }
 
-/// FNV-1a: deterministic across builds, used for avatar change detection.
-pub fn fnv1a(data: &str) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in data.as_bytes() {
-        hash ^= *b as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
-pub fn avatar_hash(avatar: &Option<String>) -> u64 {
-    match avatar {
-        Some(a) if !a.is_empty() => fnv1a(a),
-        _ => 0,
-    }
-}
-
 pub fn normalize_ip(ip: IpAddr) -> String {
     match ip {
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
@@ -154,9 +137,9 @@ pub fn broadcast_targets(port: u16) -> Vec<SocketAddr> {
                 continue;
             }
             if let if_addrs::IfAddr::V4(a) = iface.addr {
-                let bcast = a.broadcast.unwrap_or_else(|| {
-                    Ipv4Addr::from(u32::from(a.ip) | !u32::from(a.netmask))
-                });
+                let bcast = a
+                    .broadcast
+                    .unwrap_or_else(|| Ipv4Addr::from(u32::from(a.ip) | !u32::from(a.netmask)));
                 let sa = SocketAddr::from((bcast, port));
                 if !targets.contains(&sa) {
                     targets.push(sa);

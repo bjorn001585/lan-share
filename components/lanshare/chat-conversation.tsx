@@ -120,7 +120,7 @@ export function ChatConversation({ chat, onBack, onClosed }: { chat: ChatView; o
   const disabledReason = chat.left
     ? 'Вы больше не участник этой группы'
     : !chat.can_post
-      ? 'Чат доступен только с подключёнными устройствами. Подключитесь, чтобы писать.'
+      ? 'Сначала подключитесь и сверьте код устройства.'
       : null
 
   return (
@@ -137,6 +137,7 @@ export function ChatConversation({ chat, onBack, onClosed }: { chat: ChatView; o
           </span>
           <span className={cn('truncate text-xs', chat.peer_status === 'connected' ? 'text-success' : 'text-muted-foreground')}>
             {subtitle(chat)}
+            {isTauri() && chat.can_post && (chat.kind === 'direct' && chat.peer_status !== 'connected' ? ' · Отправим при синхронизации' : ' · Защищённый канал')}
           </span>
         </div>
         <button

@@ -81,6 +81,27 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications (created_at DESC);
         ",
     )?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS group_removals(chat TEXT,peer TEXT,record TEXT,PRIMARY KEY(chat,peer));
+        CREATE TABLE IF NOT EXISTS group_proofs(chat TEXT PRIMARY KEY,keys_json TEXT,sig TEXT);
+        CREATE TABLE IF NOT EXISTS own_sequences(chat TEXT,author TEXT,seq INTEGER,PRIMARY KEY(chat,author));",
+    )?;
+    for (table, col) in [
+        ("chat_messages", "signature"),
+        ("chat_messages", "manifest"),
+        ("chat_receipts", "signature"),
+    ] {
+        let present: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            [table, col],
+            |r| r.get(0),
+        )?;
+        if !present {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"
+            ))?;
+        }
+    }
     Ok(())
 }
 
@@ -134,12 +155,8 @@ pub fn chat_row(conn: &Connection, id: &str) -> Result<Option<ChatRow>> {
 }
 
 pub fn list_chat_rows(conn: &Connection) -> Result<Vec<ChatRow>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {CHAT_COLS} FROM chats ORDER BY last_activity DESC"
-    ))?;
-    let rows = stmt
-        .query_map([], chat_from_row)?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare(&format!("SELECT {CHAT_COLS} FROM chats ORDER BY last_activity DESC"))?;
+    let rows = stmt.query_map([], chat_from_row)?.collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
 
@@ -184,6 +201,8 @@ pub fn get_meta(conn: &Connection, id: &str) -> Result<Option<WireChatMeta>> {
                     updated_by: r.get(7)?,
                     updated_at: r.get(8)?,
                     members: Vec::new(),
+                    keys: Default::default(),
+                    signature: String::new(),
                 })
             },
         )
@@ -192,6 +211,15 @@ pub fn get_meta(conn: &Connection, id: &str) -> Result<Option<WireChatMeta>> {
         return Ok(None);
     };
     meta.members = members(conn, id)?;
+    if let Some((keys, sig)) = conn
+        .query_row("SELECT keys_json,sig FROM group_proofs WHERE chat=?1", [id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .optional()?
+    {
+        meta.keys = serde_json::from_str(&keys)?;
+        meta.signature = sig;
+    }
     Ok(Some(meta))
 }
 
@@ -218,12 +246,39 @@ pub fn save_meta(conn: &Connection, meta: &WireChatMeta, me: &str) -> Result<()>
             left as i64
         ],
     )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO group_proofs VALUES(?1,?2,?3)",
+        params![meta.id, serde_json::to_string(&meta.keys)?, meta.signature],
+    )?;
+    let previous = members(&tx, &meta.id)?;
+    for m in previous {
+        if !meta.members.iter().any(|entry| entry.device_id == m.device_id) {
+            tx.execute(
+                "INSERT OR REPLACE INTO group_removals VALUES(?1,?2,?3)",
+                params![meta.id, m.device_id, serde_json::to_string(meta)?],
+            )?;
+        }
+    }
     tx.execute("DELETE FROM chat_members WHERE chat_id = ?1", params![meta.id])?;
     for m in &meta.members {
         tx.execute(
+            "DELETE FROM group_removals WHERE chat=?1 AND peer=?2",
+            params![meta.id, m.device_id],
+        )?;
+        tx.execute(
             "INSERT INTO chat_members (chat_id, device_id, nickname, device_name, os, avatar, role, added_by, added_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![meta.id, m.device_id, m.nickname, m.device_name, m.os, m.avatar, m.role, m.added_by, m.added_at],
+            params![
+                meta.id,
+                m.device_id,
+                m.nickname,
+                m.device_name,
+                m.os,
+                m.avatar,
+                m.role,
+                m.added_by,
+                m.added_at
+            ],
         )?;
     }
     tx.commit()?;
@@ -265,6 +320,12 @@ pub fn set_muted(conn: &Connection, chat_id: &str, muted: bool) -> Result<()> {
 
 pub fn delete_chat(conn: &Connection, chat_id: &str) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM group_removals WHERE chat=?1", [chat_id])?;
+    tx.execute("DELETE FROM group_proofs WHERE chat=?1", [chat_id])?;
+    tx.execute(
+        "DELETE FROM mailbox WHERE msg IN (SELECT id FROM chat_messages WHERE chat_id=?1)",
+        [chat_id],
+    )?;
     tx.execute("DELETE FROM chat_messages WHERE chat_id = ?1", params![chat_id])?;
     tx.execute("DELETE FROM chat_receipts WHERE chat_id = ?1", params![chat_id])?;
     tx.execute("DELETE FROM chat_members WHERE chat_id = ?1", params![chat_id])?;
@@ -284,7 +345,7 @@ pub fn unread_count(conn: &Connection, chat_id: &str, last_read: i64, me: &str) 
 
 // ---------- messages ----------
 
-const MSG_COLS: &str = "id, chat_id, author_id, author_nickname, author_device_name, seq, lamport, kind, body, image, file_name, file_size, created_at";
+const MSG_COLS: &str = "id, chat_id, author_id, author_nickname, author_device_name, seq, lamport, kind, body, image, file_name, file_size, created_at, signature, manifest";
 
 fn wire_from_row(r: &Row) -> rusqlite::Result<WireMessage> {
     Ok(WireMessage {
@@ -301,14 +362,16 @@ fn wire_from_row(r: &Row) -> rusqlite::Result<WireMessage> {
         file_name: r.get(10)?,
         file_size: r.get::<_, Option<i64>>(11)?.map(|v| v as u64),
         created_at: r.get(12)?,
+        signature: r.get(13)?,
+        manifest: serde_json::from_str(&r.get::<_, String>(14)?).ok(),
     })
 }
 
 fn stored_from_row(r: &Row) -> rusqlite::Result<StoredMessage> {
     Ok(StoredMessage {
         wire: wire_from_row(r)?,
-        local_path: r.get(13)?,
-        file_state: r.get(14)?,
+        local_path: r.get(15)?,
+        file_state: r.get(16)?,
     })
 }
 
@@ -323,7 +386,7 @@ pub fn insert_message(
     let n = conn.execute(
         &format!(
             "INSERT OR IGNORE INTO chat_messages ({MSG_COLS}, received_at, local_path, file_state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
         ),
         params![
             m.id,
@@ -339,15 +402,21 @@ pub fn insert_message(
             m.file_name,
             m.file_size.map(|v| v as i64),
             m.created_at,
+            m.signature,
+            serde_json::to_string(&m.manifest)?,
             received_at,
             local_path,
             file_state
         ],
     )?;
     if n > 0 {
+        conn.execute("INSERT INTO own_sequences VALUES(?1,?2,?3) ON CONFLICT(chat,author) DO UPDATE SET seq=MAX(seq,excluded.seq)",params![m.chat_id,m.author_id,m.seq])?;
         conn.execute(
             "UPDATE chats SET last_activity = MAX(last_activity, ?2) WHERE id = ?1",
-            params![m.chat_id, m.created_at.max(received_at.min(m.created_at + 60_000))],
+            params![
+                m.chat_id,
+                m.created_at.max(received_at.min(m.created_at.saturating_add(60_000)))
+            ],
         )?;
     }
     Ok(n > 0)
@@ -355,7 +424,7 @@ pub fn insert_message(
 
 pub fn next_seq(conn: &Connection, chat_id: &str, author: &str) -> Result<i64> {
     Ok(conn.query_row(
-        "SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_messages WHERE chat_id = ?1 AND author_id = ?2",
+        "SELECT MAX(COALESCE(MAX(seq),0),COALESCE((SELECT seq FROM own_sequences WHERE chat=?1 AND author=?2),0))+1 FROM chat_messages WHERE chat_id = ?1 AND author_id = ?2",
         params![chat_id, author],
         |r| r.get(0),
     )?)
@@ -363,18 +432,6 @@ pub fn next_seq(conn: &Connection, chat_id: &str, author: &str) -> Result<i64> {
 
 pub fn max_lamport(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COALESCE(MAX(lamport), 0) FROM chat_messages", [], |r| r.get(0))?)
-}
-
-pub fn author_has_messages(conn: &Connection, chat_id: &str, author: &str) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM chat_messages WHERE chat_id = ?1 AND author_id = ?2 LIMIT 1",
-        params![chat_id, author],
-        |_| Ok(()),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .is_some()
 }
 
 /// Highest contiguous seq held per author. Gaps (from out-of-order relays) stop the head,
@@ -400,16 +457,30 @@ pub fn heads(conn: &Connection, chat_id: &str) -> Result<HashMap<String, i64>> {
     Ok(out)
 }
 
-pub fn messages_after(conn: &Connection, chat_id: &str, heads: &HashMap<String, i64>) -> Result<Vec<WireMessage>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {MSG_COLS} FROM chat_messages WHERE chat_id = ?1 ORDER BY lamport, created_at"
-    ))?;
-    let rows = stmt
-        .query_map(params![chat_id], wire_from_row)?
-        .filter_map(|r| r.ok())
-        .filter(|m| m.seq > *heads.get(&m.author_id).unwrap_or(&0))
-        .collect();
-    Ok(rows)
+pub fn messages_after(
+    conn: &Connection,
+    chat_id: &str,
+    heads: &HashMap<String, i64>,
+) -> Result<(Vec<WireMessage>, bool)> {
+    let authors = conn
+        .prepare("SELECT DISTINCT author_id FROM chat_messages WHERE chat_id=?1")?
+        .query_map([chat_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut query = conn.prepare(&format!("SELECT {MSG_COLS} FROM chat_messages WHERE chat_id=?1 AND author_id=?2 AND seq>?3 AND signature!='' ORDER BY seq LIMIT 256"))?;
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    for author in authors {
+        let cursor = heads.get(&author).copied().unwrap_or(0);
+        for row in query.query_map(params![chat_id, author, cursor], wire_from_row)? {
+            let msg = row?;
+            bytes += serde_json::to_vec(&msg)?.len();
+            rows.push(msg);
+            if bytes >= 12 * 1024 * 1024 || rows.len() >= 256 {
+                return Ok((rows, true));
+            }
+        }
+    }
+    Ok((rows, false))
 }
 
 pub fn list_messages(conn: &Connection, chat_id: &str, before: Option<i64>, limit: i64) -> Result<Vec<StoredMessage>> {
@@ -475,15 +546,15 @@ pub fn upsert_receipt(conn: &Connection, r: &WireReceipt) -> Result<bool> {
         return Ok(false);
     }
     conn.execute(
-        "INSERT OR REPLACE INTO chat_receipts (msg_id, chat_id, device_id, status, ts) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![r.msg_id, r.chat_id, r.device_id, r.status, r.ts],
+        "INSERT OR REPLACE INTO chat_receipts (msg_id, chat_id, device_id, status, ts, signature) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![r.msg_id, r.chat_id, r.device_id, r.status, r.ts,r.signature],
     )?;
     Ok(true)
 }
 
 pub fn receipts_for_chat(conn: &Connection, chat_id: &str) -> Result<Vec<WireReceipt>> {
     let mut stmt =
-        conn.prepare("SELECT msg_id, chat_id, device_id, status, ts FROM chat_receipts WHERE chat_id = ?1")?;
+        conn.prepare("SELECT msg_id, chat_id, device_id, status, ts, signature FROM chat_receipts WHERE chat_id = ?1")?;
     let rows = stmt
         .query_map(params![chat_id], |r| {
             Ok(WireReceipt {
@@ -492,6 +563,7 @@ pub fn receipts_for_chat(conn: &Connection, chat_id: &str) -> Result<Vec<WireRec
                 device_id: r.get(2)?,
                 status: r.get(3)?,
                 ts: r.get(4)?,
+                signature: r.get(5)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -504,7 +576,16 @@ pub fn insert_notification(conn: &Connection, n: &NotificationView) -> Result<()
     conn.execute(
         "INSERT INTO notifications (id, category, kind, title, body, ref_id, avatar, created_at, read)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
-        params![n.id, n.category, n.kind, n.title, n.body, n.ref_id, n.avatar, n.created_at],
+        params![
+            n.id,
+            n.category,
+            n.kind,
+            n.title,
+            n.body,
+            n.ref_id,
+            n.avatar,
+            n.created_at
+        ],
     )?;
     conn.execute(
         "DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY created_at DESC LIMIT 500)",
@@ -557,4 +638,10 @@ pub fn mark_notifications_read(conn: &Connection, ids: Option<Vec<String>>) -> R
 pub fn clear_notifications(conn: &Connection) -> Result<()> {
     conn.execute("DELETE FROM notifications", [])?;
     Ok(())
+}
+
+pub fn removals_for(db: &Connection, peer: &str) -> Result<Vec<WireChatMeta>> {
+    let mut stmt = db.prepare("SELECT record FROM group_removals WHERE peer=?1")?;
+    let records = stmt.query_map([peer], |r| r.get::<_, String>(0))?;
+    records.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
 }

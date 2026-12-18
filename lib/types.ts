@@ -11,6 +11,9 @@ export interface Profile {
 export type Theme = 'light' | 'dark' | 'system'
 
 export interface Settings {
+  host_replicas: boolean
+  copies: number
+  replica_gib: number
   download_dir: string
   auto_accept_files: boolean
   auto_accept_trusted: boolean
@@ -113,6 +116,7 @@ export interface HistoryQuery {
 }
 
 export interface ConnectionRequestView {
+  code?: string
   device_id: string
   nickname: string
   device_name: string
@@ -233,4 +237,17 @@ export interface NotificationView {
 export interface NotificationList {
   items: NotificationView[]
   unread: number
+}
+
+export interface VaultJob { id: string; name: string; phase: string; done: number; total: number }
+export interface VaultReport {
+  used: number
+  foreign: number
+  free: number
+  peers: number
+  root: string
+  fingerprint: string
+  error: string | null
+  jobs: VaultJob[]
+  files: { id: string; name: string; size: number; blocks: number; local: number; paused: boolean; copies: number; confirmed: number }[]
 }

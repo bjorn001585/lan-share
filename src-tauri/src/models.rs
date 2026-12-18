@@ -16,6 +16,9 @@ pub struct Profile {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
+    pub host_replicas: bool,
+    pub replica_gib: u32,
+    pub copies: u32,
     pub download_dir: String,
     pub auto_accept_files: bool,
     pub auto_accept_trusted: bool,
@@ -37,6 +40,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            host_replicas: false,
+            replica_gib: 5,
+            copies: 3,
             download_dir: crate::util::default_download_dir(),
             auto_accept_files: false,
             auto_accept_trusted: true,
@@ -130,6 +136,7 @@ pub struct HistoryPage {
 
 #[derive(Serialize, Clone, Debug)]
 pub struct ConnectionRequestView {
+    pub code: String,
     pub device_id: String,
     pub nickname: String,
     pub device_name: String,
@@ -173,6 +180,8 @@ pub struct WireMember {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct WireChatMeta {
+    pub keys: std::collections::BTreeMap<String, String>,
+    pub signature: String,
     pub id: String,
     pub kind: String,
     pub name: String,
@@ -190,6 +199,8 @@ pub struct WireChatMeta {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct WireMessage {
+    pub signature: String,
+    pub manifest: Option<crate::vault::Manifest>,
     pub id: String,
     pub chat_id: String,
     pub author_id: String,
@@ -209,6 +220,7 @@ pub struct WireMessage {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct WireReceipt {
+    pub signature: String,
     pub msg_id: String,
     pub chat_id: String,
     pub device_id: String,

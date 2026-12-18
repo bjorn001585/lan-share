@@ -1,16 +1,14 @@
-use std::path::Path;
-
 use anyhow::Result;
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 
 use crate::models::{HistoryPage, HistoryRow, Profile, Settings, TransferView, TrustedPeer};
 use crate::util::{default_nickname, hostname, now_ms, os_name, APP_VERSION};
 
-pub fn open(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path)?;
+pub fn init(conn: &Connection) -> Result<()> {
     conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
     conn.execute_batch(
         "
+        CREATE TABLE IF NOT EXISTS device_keys(id TEXT PRIMARY KEY, noise TEXT UNIQUE NOT NULL, signing TEXT UNIQUE NOT NULL);
         CREATE TABLE IF NOT EXISTS settings (
             key   TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -58,8 +56,9 @@ pub fn open(path: &Path) -> Result<Connection> {
         CREATE INDEX IF NOT EXISTS idx_history_created ON history (created_at DESC);
         ",
     )?;
+    crate::mailbox::init(conn)?;
     crate::chat_db::migrate(&conn)?;
-    Ok(conn)
+    Ok(())
 }
 
 // ---------- profile ----------
@@ -159,17 +158,9 @@ pub fn upsert_trusted(conn: &Connection, p: &Profile, ip: &str, port: u16) -> Re
     Ok(())
 }
 
-pub fn update_trusted_avatar(conn: &Connection, device_id: &str, avatar: &Option<String>) -> Result<()> {
-    conn.execute(
-        "UPDATE trusted_peers SET avatar = ?1 WHERE device_id = ?2",
-        params![avatar, device_id],
-    )?;
-    Ok(())
-}
-
 pub fn is_trusted(conn: &Connection, device_id: &str) -> bool {
     conn.query_row(
-        "SELECT 1 FROM trusted_peers WHERE device_id = ?1",
+        "SELECT 1 FROM trusted_peers JOIN device_keys ON id=device_id WHERE device_id = ?1",
         params![device_id],
         |_| Ok(()),
     )
@@ -180,6 +171,8 @@ pub fn is_trusted(conn: &Connection, device_id: &str) -> bool {
 }
 
 pub fn remove_trusted(conn: &Connection, device_id: &str) -> Result<()> {
+    conn.execute("DELETE FROM mailbox WHERE recipient=?1", [device_id])?;
+    conn.execute("DELETE FROM device_keys WHERE id = ?1", [device_id])?;
     conn.execute("DELETE FROM trusted_peers WHERE device_id = ?1", params![device_id])?;
     Ok(())
 }
